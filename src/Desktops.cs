@@ -141,6 +141,9 @@ namespace DeskSplit
         // Restricts which windows are listed (used by the tests).
         public static Func<Win, bool> Filter = null;
 
+        // DeskSplit's own window, never listed or moved.
+        public static IntPtr Self;
+
         public static void Connect()
         {
             var shell = (IServiceProvider10)Activator.CreateInstance(
@@ -195,7 +198,7 @@ namespace DeskSplit
                 if (v.GetVirtualDesktopId(out deskId) != 0) continue;
                 var desk = desks.FirstOrDefault(d => d.Id == deskId);
                 if (desk == null) continue; // pinned, or a suspended app with no real window
-                if (v.GetThumbnailWindow(out hwnd) != 0 || !Native.IsWindow(hwnd)) continue;
+                if (v.GetThumbnailWindow(out hwnd) != 0 || hwnd == Self || !Native.IsWindow(hwnd)) continue;
                 string title = Native.Title(hwnd);
                 if (title.Length == 0) continue;
                 if (v.GetAppUserModelId(out appId) != 0) appId = null;
@@ -259,7 +262,8 @@ namespace DeskSplit
             return true;
         }
 
-        static List<Desk> Ensure(int count)
+        // Creates desktops until there are at least this many.
+        public static List<Desk> Ensure(int count)
         {
             var desks = List();
             for (int i = desks.Count; i < count; i++) Create();

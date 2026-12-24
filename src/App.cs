@@ -8,6 +8,7 @@ using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Markup;
@@ -58,6 +59,7 @@ namespace DeskSplit
         readonly StackPanel board;
         readonly TextBlock hint;
         readonly Button undoButton;
+        readonly Popup layoutsPopup;
         readonly DispatcherTimer timer;
         readonly DispatcherTimer hintTimer;
         readonly IntPtr handle;
@@ -67,6 +69,7 @@ namespace DeskSplit
         Layout undo;
         string shown = "";
         bool busy, dragging;
+        readonly bool dark;
 
         public MainWindow()
         {
@@ -77,7 +80,7 @@ namespace DeskSplit
             FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
             FontSize = 13;
 
-            bool dark = (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) as int?) == 0;
+            dark = (Registry.GetValue(@"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) as int?) == 0;
             Resources = (ResourceDictionary)XamlReader.Parse(Style.Replace("{COLORS}", dark ? Dark : Light));
             SetResourceReference(BackgroundProperty, "Bg");
             SetResourceReference(ForegroundProperty, "Text");
@@ -85,6 +88,22 @@ namespace DeskSplit
             var top = new DockPanel { Margin = new Thickness(20, 16, 20, 14), LastChildFill = true };
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
             DockPanel.SetDock(buttons, Dock.Right);
+            Button layoutsButton = null;
+            DateTime closedAt = DateTime.MinValue;
+            layoutsButton = MakeButton("Layouts  ▾", "Plain", "Save this arrangement, or bring back a saved one", delegate
+            {
+                // The same click that closes the open list must not open it again.
+                if ((DateTime.UtcNow - closedAt).TotalMilliseconds > 250) ShowLayouts();
+            });
+            AutomationProperties.SetName(layoutsButton, "Layouts");
+            layoutsPopup = new Popup
+            {
+                PlacementTarget = layoutsButton, Placement = PlacementMode.Bottom, StaysOpen = false,
+                AllowsTransparency = true, HorizontalOffset = 8, VerticalOffset = 6
+            };
+            layoutsPopup.Closed += delegate { closedAt = DateTime.UtcNow; };
+            buttons.Children.Add(layoutsButton);
+            buttons.Children.Add(layoutsPopup);
             undoButton = MakeButton("Undo", "Plain", "Put the windows back where they were", Undo);
             undoButton.IsEnabled = false;
             buttons.Children.Add(undoButton);
@@ -116,6 +135,7 @@ namespace DeskSplit
             Content = root;
 
             handle = new WindowInteropHelper(this).EnsureHandle();
+            Desktops.Self = handle;
             int on = dark ? 1 : 0;
             Native.DwmSetWindowAttribute(handle, 20, ref on, 4);
             HwndSource.FromHwnd(handle).AddHook(Hook);
@@ -187,8 +207,9 @@ namespace DeskSplit
             }
             catch (Exception e)
             {
-                if (!(e is ExternalException || e is InvalidComObjectException || e is InvalidCastException || e is ArgumentException)) throw;
-                Say("Windows refused that: " + e.Message);
+                if (!(e is ExternalException || e is InvalidComObjectException || e is InvalidCastException || e is ArgumentException
+                    || e is System.IO.IOException || e is UnauthorizedAccessException)) throw;
+                Say("That didn't work: " + e.Message);
             }
             finally { busy = false; }
         }
@@ -283,6 +304,144 @@ namespace DeskSplit
 
         #endregion
 
+        #region Saved layouts
+
+        void ShowLayouts()
+        {
+            var list = new StackPanel { Width = 280 };
+            var layouts = new List<SavedLayout>();
+            Do(delegate { layouts = Layouts.Load(); });
+            foreach (var l in layouts) list.Children.Add(LayoutRow(l));
+            if (layouts.Count == 0)
+            {
+                var empty = Text("Put your windows where you want them, then save. One click brings that arrangement back.", 12, "Muted");
+                empty.TextWrapping = TextWrapping.Wrap;
+                empty.Margin = new Thickness(10, 8, 10, 10);
+                list.Children.Add(empty);
+            }
+            var line = new Border { Height = 1, Margin = new Thickness(4, 4, 4, 4) };
+            line.SetResourceReference(Border.BackgroundProperty, "Line");
+            list.Children.Add(line);
+            list.Children.Add(MakeButton("Save current layout…", "Row", "Remember which desktop each app is on now", delegate
+            {
+                layoutsPopup.IsOpen = false;
+                AskAndSave();
+            }));
+
+            var frame = new Border
+            {
+                CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1), Padding = new Thickness(6),
+                Child = new ScrollViewer { Content = list, MaxHeight = 380, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false }
+            };
+            frame.SetResourceReference(Border.BackgroundProperty, "Panel");
+            frame.SetResourceReference(Border.BorderBrushProperty, "Line");
+            layoutsPopup.Child = frame;
+            layoutsPopup.IsOpen = true;
+        }
+
+        UIElement LayoutRow(SavedLayout layout)
+        {
+            Button remove = null;
+            bool sure = false;
+            remove = MakeButton("✕", "Small", "Delete this layout", delegate
+            {
+                if (!sure) { sure = true; remove.Content = "Delete?"; return; }
+                Do(delegate { Layouts.Delete(layout.Name); });
+                ShowLayouts();
+            });
+            AutomationProperties.SetName(remove, "Delete layout " + layout.Name);
+            DockPanel.SetDock(remove, Dock.Right);
+
+            var text = new StackPanel();
+            text.Children.Add(Text(layout.Name, 13, "Text"));
+            text.Children.Add(Text(Count(layout.Desks.Count, "desktop") + ", " + Count(layout.Apps.Count, "app"), 11.5, "Muted"));
+            var apply = MakeButton(text, "Row", "Move your open apps to where they were in this layout", delegate
+            {
+                layoutsPopup.IsOpen = false;
+                ApplyLayout(layout);
+            });
+            AutomationProperties.SetName(apply, "Apply layout " + layout.Name);
+
+            var row = new DockPanel();
+            row.Children.Add(remove);
+            row.Children.Add(apply);
+            return row;
+        }
+
+        static string Count(int n, string what) { return n + " " + what + (n == 1 ? "" : "s"); }
+
+        void ApplyLayout(SavedLayout layout)
+        {
+            Do(delegate
+            {
+                var before = Desktops.Snapshot();
+                SetUndo(before);
+                var result = Layouts.Apply(layout);
+                string message = "“" + layout.Name + "” is back.";
+                if (result.Failed > 0) message += " Windows wouldn't let " + Count(result.Failed, "window") + " move.";
+                if (result.NotOpen.Count > 0) message += " Not open right now: " + string.Join(", ", result.NotOpen) + ".";
+                Say(message);
+            });
+            Refresh();
+        }
+
+        void AskAndSave()
+        {
+            var box = new TextBox { MaxLength = 40, Margin = new Thickness(0, 10, 0, 6) };
+            box.SetResourceReference(StyleProperty, "Field");
+            AutomationProperties.SetName(box, "Layout name");
+            var note = Text("Remembers which desktop each open app is on.", 12, "Muted");
+
+            var dialog = new Window
+            {
+                Title = "Save layout", Owner = this, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Width = 380, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false,
+                FontFamily = FontFamily, FontSize = FontSize, UseLayoutRounding = true, Resources = Resources
+            };
+            dialog.SetResourceReference(BackgroundProperty, "Bg");
+            dialog.SourceInitialized += delegate
+            {
+                int on = dark ? 1 : 0;
+                Native.DwmSetWindowAttribute(new WindowInteropHelper(dialog).Handle, 20, ref on, 4);
+            };
+
+            var save = MakeButton("Save", "Primary", null, delegate { dialog.DialogResult = true; });
+            save.IsDefault = true;
+            save.IsEnabled = false;
+            var cancel = MakeButton("Cancel", "Plain", null, delegate { });
+            cancel.IsCancel = true;
+            box.TextChanged += delegate
+            {
+                string name = box.Text.Trim();
+                bool taken = name.Length > 0 && Layouts.Exists(name);
+                save.IsEnabled = name.Length > 0;
+                save.Content = taken ? "Replace" : "Save";
+                note.Text = taken ? "You already have a layout with this name. Saving replaces it."
+                                  : "Remembers which desktop each open app is on.";
+            };
+
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+            buttons.Children.Add(cancel);
+            buttons.Children.Add(save);
+            var panel = new StackPanel { Margin = new Thickness(20, 16, 20, 18) };
+            panel.Children.Add(Text("Name this layout", 15, "Text"));
+            panel.Children.Add(box);
+            panel.Children.Add(note);
+            panel.Children.Add(buttons);
+            dialog.Content = panel;
+            dialog.Loaded += delegate { box.Focus(); };
+
+            if (dialog.ShowDialog() != true) return;
+            string chosen = box.Text.Trim();
+            Do(delegate
+            {
+                Layouts.Save(chosen);
+                Say("Saved “" + chosen + "”. Bring it back any time from Layouts.");
+            });
+        }
+
+        #endregion
+
         #region Board
 
         void Refresh()
@@ -292,7 +451,7 @@ namespace DeskSplit
             {
                 if (IsVisible) Desktops.PinToAll(handle); // stay in view on every desktop
                 var desks = Desktops.List();
-                var windows = Desktops.Windows(desks).Where(w => w.Hwnd != handle).ToList();
+                var windows = Desktops.Windows(desks);
                 // Fixed order, so cards don't jump around as focus changes.
                 windows = windows.OrderBy(w => w.AppName, StringComparer.CurrentCultureIgnoreCase).ThenBy(w => w.Hwnd.ToInt64()).ToList();
 
@@ -569,6 +728,40 @@ namespace DeskSplit
 </Style>
 <Style x:Key='Card' TargetType='Button' BasedOn='{StaticResource Base}'>
   <Setter Property='Padding' Value='10,8'/><Setter Property='Margin' Value='0,0,0,6'/><Setter Property='HorizontalContentAlignment' Value='Stretch'/>
+</Style>
+<Style x:Key='Row' TargetType='Button' BasedOn='{StaticResource Ghost}'>
+  <Setter Property='Foreground' Value='{DynamicResource Text}'/><Setter Property='Padding' Value='10,7'/><Setter Property='HorizontalContentAlignment' Value='Left'/>
+</Style>
+<Style x:Key='Field' TargetType='TextBox'>
+  <Setter Property='Foreground' Value='{DynamicResource Text}'/><Setter Property='CaretBrush' Value='{DynamicResource Text}'/><Setter Property='SelectionBrush' Value='{DynamicResource Accent}'/>
+  <Setter Property='FontSize' Value='14'/>
+  <Setter Property='Template'><Setter.Value>
+    <ControlTemplate TargetType='TextBox'>
+      <Border x:Name='b' Background='{DynamicResource CardBg}' BorderBrush='{DynamicResource Line}' BorderThickness='1' CornerRadius='6' Padding='8,7'><ScrollViewer x:Name='PART_ContentHost' Focusable='False'/></Border>
+      <ControlTemplate.Triggers><Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='b' Property='BorderBrush' Value='{DynamicResource Accent}'/></Trigger></ControlTemplate.Triggers>
+    </ControlTemplate>
+  </Setter.Value></Setter>
+</Style>
+<Style TargetType='ToolTip'>
+  <Setter Property='Foreground' Value='{DynamicResource Text}'/>
+  <Setter Property='Template'><Setter.Value>
+    <ControlTemplate TargetType='ToolTip'><Border Background='{DynamicResource CardBg}' BorderBrush='{DynamicResource Line}' BorderThickness='1' CornerRadius='6' Padding='9,6'><ContentPresenter/></Border></ControlTemplate>
+  </Setter.Value></Setter>
+</Style>
+<Style TargetType='ContextMenu'>
+  <Setter Property='Foreground' Value='{DynamicResource Text}'/>
+  <Setter Property='Template'><Setter.Value>
+    <ControlTemplate TargetType='ContextMenu'><Border Background='{DynamicResource Panel}' BorderBrush='{DynamicResource Line}' BorderThickness='1' CornerRadius='8' Padding='5'><StackPanel IsItemsHost='True'/></Border></ControlTemplate>
+  </Setter.Value></Setter>
+</Style>
+<Style TargetType='MenuItem'>
+  <Setter Property='Foreground' Value='{DynamicResource Text}'/>
+  <Setter Property='Template'><Setter.Value>
+    <ControlTemplate TargetType='MenuItem'>
+      <Border x:Name='b' Background='Transparent' CornerRadius='5' Padding='12,7'><ContentPresenter ContentSource='Header'/></Border>
+      <ControlTemplate.Triggers><Trigger Property='IsHighlighted' Value='True'><Setter TargetName='b' Property='Background' Value='{DynamicResource Hover}'/></Trigger></ControlTemplate.Triggers>
+    </ControlTemplate>
+  </Setter.Value></Setter>
 </Style>
 <Style x:Key='Name' TargetType='TextBox'>
   <Setter Property='Background' Value='Transparent'/><Setter Property='Foreground' Value='{DynamicResource Text}'/><Setter Property='CaretBrush' Value='{DynamicResource Text}'/>
