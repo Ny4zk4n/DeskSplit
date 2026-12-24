@@ -35,7 +35,7 @@ $w.Close()
 & "$fw\csc.exe" /nologo /codepage:65001 /optimize /platform:x64 /target:winexe "/out:$out" `
     "/win32icon:$ico" "/win32manifest:$src\app.manifest" "/lib:$fw\WPF" `
     /r:PresentationFramework.dll /r:PresentationCore.dll /r:WindowsBase.dll /r:System.Xaml.dll `
-    /r:UIAutomationTypes.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+    /r:UIAutomationTypes.dll /r:System.Drawing.dll `
     "$src\Desktops.cs" "$src\App.cs"
 if ($LASTEXITCODE) { throw 'Build failed' }
 "Built $out"

@@ -15,7 +15,7 @@ A small Windows 11 app that shows your virtual desktops side by side and lets yo
 | Alt+Shift+1 to 9 | Send the window you're using to that desktop |
 | Alt+Shift+D | Open DeskSplit |
 
-Closing the window keeps DeskSplit in the tray so the shortcuts keep working. Right-click the tray icon to exit.
+The shortcuts work while DeskSplit is open or minimized. Closing the window quits it completely: nothing stays in the background.
 
 ## Build
 

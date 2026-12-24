@@ -15,7 +15,6 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
-using Forms = System.Windows.Forms;
 
 [assembly: AssemblyTitle("DeskSplit")]
 [assembly: AssemblyVersion("1.0.0.0")]
@@ -39,8 +38,9 @@ namespace DeskSplit
                         "DeskSplit", MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
-                var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
                 var window = new MainWindow();
+                app.MainWindow = window;
                 ThreadPool.RegisterWaitForSingleObject(show,
                     delegate { window.Dispatcher.BeginInvoke(new Action(window.Open)); }, null, -1, false);
                 window.Open();
@@ -60,14 +60,13 @@ namespace DeskSplit
         readonly Button undoButton;
         readonly DispatcherTimer timer;
         readonly DispatcherTimer hintTimer;
-        readonly Forms.NotifyIcon tray;
         readonly IntPtr handle;
         readonly Dictionary<IntPtr, ImageSource> icons = new Dictionary<IntPtr, ImageSource>();
         readonly string idleHint = DefaultHint;
 
         Layout undo;
         string shown = "";
-        bool busy, dragging, exiting, toldAboutTray;
+        bool busy, dragging;
 
         public MainWindow()
         {
@@ -130,19 +129,17 @@ namespace DeskSplit
 
             var exeIcon = System.Drawing.Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
             Icon = Imaging.CreateBitmapSourceFromHIcon(exeIcon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
-            tray = new Forms.NotifyIcon { Icon = exeIcon, Text = "DeskSplit", Visible = true, ContextMenuStrip = new Forms.ContextMenuStrip() };
-            tray.ContextMenuStrip.Items.Add("Open DeskSplit", null, delegate { Open(); });
-            tray.ContextMenuStrip.Items.Add("Split by app", null, delegate { Split(); });
-            tray.ContextMenuStrip.Items.Add("Merge into one", null, delegate { Merge(); });
-            tray.ContextMenuStrip.Items.Add(new Forms.ToolStripSeparator());
-            tray.ContextMenuStrip.Items.Add("Exit", null, delegate { Exit(); });
-            tray.MouseClick += delegate(object s, Forms.MouseEventArgs e) { if (e.Button == Forms.MouseButtons.Left) Open(); };
-
             hintTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
             hintTimer.Tick += delegate { hintTimer.Stop(); hint.Text = idleHint; };
             timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
             timer.Tick += delegate { Refresh(); };
-            IsVisibleChanged += delegate { timer.IsEnabled = IsVisible; };
+            // Does no work while minimized; the shortcuts are event-driven and still work.
+            StateChanged += delegate
+            {
+                timer.IsEnabled = WindowState != WindowState.Minimized;
+                if (timer.IsEnabled) Refresh();
+            };
+            Loaded += delegate { timer.Start(); };
             // Clicking anywhere else finishes a rename.
             PreviewMouseDown += delegate
             {
@@ -158,25 +155,6 @@ namespace DeskSplit
             if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
             Activate();
             Native.SetForegroundWindow(handle);
-        }
-
-        // Closing keeps it in the tray so the shortcuts go on working.
-        protected override void OnClosing(CancelEventArgs e)
-        {
-            base.OnClosing(e);
-            if (exiting) return;
-            e.Cancel = true;
-            Hide();
-            if (toldAboutTray) return;
-            toldAboutTray = true;
-            tray.ShowBalloonTip(5000, "DeskSplit is still running", "Shortcuts keep working. Right-click the tray icon to exit.", Forms.ToolTipIcon.None);
-        }
-
-        void Exit()
-        {
-            exiting = true;
-            tray.Dispose();
-            Application.Current.Shutdown();
         }
 
         IntPtr Hook(IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled)
